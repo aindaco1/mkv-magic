@@ -48,7 +48,7 @@ mkv_magic_verify_tool_source_cache "$cache_root" "$sources"
 copied="$test_root/copied"
 mkv_magic_copy_tool_source_cache "$cache_root" "$sources" "$copied"
 mkv_magic_verify_tool_source_cache "$copied" "$sources"
-if find "$copied" -type f | grep -q 'MKVToolNix-101.0-1-universal.dmg'; then
+if find "$copied" -type f | grep 'MKVToolNix-101.0-1-universal.dmg' >/dev/null; then
     echo "corresponding source cache unexpectedly copied the binary DMG" >&2
     exit 1
 fi

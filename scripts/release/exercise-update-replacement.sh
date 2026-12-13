@@ -117,7 +117,7 @@ ditto -x -k --noextattr "$candidate_zip" "$candidate_extract"
 candidate_app="$candidate_extract/MKV Magic.app"
 if [[ ! -d "$candidate_app" || -L "$candidate_app" ]] || \
     find "$candidate_extract" -mindepth 1 -maxdepth 1 ! -name 'MKV Magic.app' \
-        -print -quit | grep -q .; then
+        -print -quit | grep . >/dev/null; then
     echo "candidate update archive layout is unsafe" >&2
     exit 1
 fi

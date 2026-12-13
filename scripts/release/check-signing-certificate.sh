@@ -11,7 +11,7 @@ if [[ -z "$identity" || "$keychain" != /* || ! -f "$keychain" || -L "$keychain" 
     echo "signing certificate inputs are missing or unsafe" >&2
     exit 1
 fi
-if ! security find-identity -v -p codesigning "$keychain" | grep -Fq "\"$identity\""; then
+if ! security find-identity -v -p codesigning "$keychain" | grep -F "\"$identity\"" >/dev/null; then
     echo "expected Developer ID signing identity is unavailable" >&2
     exit 1
 fi
