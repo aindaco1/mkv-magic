@@ -67,3 +67,31 @@ jobs:
           path: codeql-results/*.sarif
           if-no-files-found: error
           retention-days: 14
+
+  # Run independently so a failed analysis cannot prevent schedule renewal.
+  keepalive:
+    if: >-
+      github.repository == 'aindaco1/mkv-magic' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Renew CodeQL before GitHub's 60-day inactivity cutoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/security.yml"
+          state=$(gh api "$workflow" --jq '.state')
+          if [[ "$state" != active && "$state" != disabled_inactivity ]]; then
+            echo "Leaving CodeQL unchanged because its state is $state"
+            if [[ "$state" == disabled_manually ]]; then exit 0; fi
+            exit 1
+          fi
+          gh api --method PUT "$workflow/enable"
+          state=$(gh api "$workflow" --jq '.state')
+          echo "CodeQL state after renewal is $state"
+          [[ "$state" == active ]]
