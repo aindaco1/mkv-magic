@@ -89,7 +89,7 @@ dmg="$release_root/MKV-Magic-0.0.0-universal.dmg"
 MKV_MAGIC_REQUIRE_DISTRIBUTION=0 \
     ./scripts/release/verify-dmg.sh "$dmg"
 if unzip -Z1 "$release_root/MKV-Magic-0.0.0-universal.zip" \
-    | grep -Eq '(^|/)\._|(^|/)\.DS_Store$'; then
+    | grep -E '(^|/)\._|(^|/)\.DS_Store$' >/dev/null; then
     echo "update ZIP contains forbidden Finder metadata" >&2
     exit 1
 fi

@@ -24,8 +24,15 @@ licenses, architectures, signatures, and entitlements are release-gated.
 
 ## Automated analysis
 
-CodeQL runs on every push to `main` and on a weekly schedule. While this
-repository is private without GitHub Advanced Security, the workflow retains
-its SARIF result as a short-lived Actions artifact instead of attempting an
-unsupported code-scanning upload. It automatically uploads results to GitHub
-code scanning when the repository becomes public.
+[CodeQL](.github/workflows/security.yml) analyzes Swift on pushes to `main`,
+on Mondays at 08:41 UTC, and on manual runs. The workflow retains SARIF
+for 14 days and uploads results to GitHub code scanning in public repositories.
+
+To prevent [inactivity pauses](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows),
+scheduled and manual runs on `aindaco1/mkv-magic`'s `main` branch independently
+refresh the workflow through GitHub's enable API and check that it is active.
+Only the renewal job has Actions write permission. It checks out no code
+and respects manual disables. Push runs retain their existing release checks.
+If GitHub has already paused the workflow for inactivity, run
+`gh workflow enable security.yml` and then `gh workflow run security.yml --ref main`
+from this checkout to restart it and verify both jobs.

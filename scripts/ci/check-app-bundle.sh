@@ -72,7 +72,7 @@ fi
 # supported processor families, including Sparkle and bundled media helpers.
 mkv_magic_require_universal_mach_o_inventory "$app_path" "app bundle"
 
-if find "$app_path" -name '.DS_Store' -o -name '._*' | grep -q .; then
+if find "$app_path" -name '.DS_Store' -o -name '._*' | grep . >/dev/null; then
     echo "app bundle contains forbidden Finder metadata" >&2
     exit 1
 fi

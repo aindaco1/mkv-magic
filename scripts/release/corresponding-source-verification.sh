@@ -115,7 +115,7 @@ validate_mkv_magic_corresponding_source() (
         "$bundle_name"
     mkv_magic_require_exact_children "$bundle_root" "corresponding-source bundle" \
         "MKV-Magic-$version-source.tar.gz" README.md SOURCES.json dependencies
-    if find "$extracted" -mindepth 1 ! -type d ! -type f -print -quit | grep -q .; then
+    if find "$extracted" -mindepth 1 ! -type d ! -type f -print -quit | grep . >/dev/null; then
         echo "corresponding-source ZIP contains a link or special file" >&2
         return 1
     fi
@@ -200,9 +200,9 @@ validate_mkv_magic_corresponding_source() (
     local source_root="$source_extract/mkv-magic-$version"
     mkv_magic_require_exact_children "$source_extract" "MKV Magic source root" \
         "mkv-magic-$version"
-    if find "$source_root" -mindepth 1 ! -type d ! -type f -print -quit | grep -q . || \
+    if find "$source_root" -mindepth 1 ! -type d ! -type f -print -quit | grep . >/dev/null || \
         find "$source_root" -mindepth 1 \( -name .git -o -name .build \) \
-            -print -quit | grep -q .; then
+            -print -quit | grep . >/dev/null; then
         echo "MKV Magic source tree contains an unsafe entry" >&2
         return 1
     fi

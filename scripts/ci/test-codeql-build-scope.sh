@@ -48,4 +48,27 @@ if ! grep -Fq 'swift build -c release --arch arm64 --arch x86_64' \
     echo "Universal application verification is missing from CI" >&2
     exit 1
 fi
-echo "CodeQL build scope tests passed"
+
+renewal="$(awk '
+    /^  keepalive:$/ { capture = 1; next }
+    /^  [^ ]/ { capture = 0 }
+    capture { print }
+' "$workflow")"
+if ! grep -q '^    - cron:' "$workflow" ||
+    [[ "$renewal" != *"github.repository == 'aindaco1/mkv-magic'"* ||
+       "$renewal" != *"github.ref == 'refs/heads/main'"* ||
+       "$renewal" != *"github.event_name == 'schedule'"* ||
+       "$renewal" != *"github.event_name == 'workflow_dispatch'"* ||
+       "$renewal" != *'actions/workflows/security.yml'* ||
+       "$renewal" != *"gh api --method PUT \"\$workflow/enable\""* ||
+       "$renewal" != *'disabled_manually'* ]]; then
+    echo "CodeQL needs automatic weekly renewal that respects manual disables" >&2
+    exit 1
+fi
+if [[ "$renewal" != *'actions: write'* ]] ||
+    [[ "$(grep -c 'actions: write' "$workflow")" != 1 ]] ||
+    grep -Eq '(needs:|uses:|contents:|security-events:|event_name == .push.)' <<< "$renewal"; then
+    echo "Only the independent, checkout-free renewal job may write Actions state" >&2
+    exit 1
+fi
+echo "CodeQL build scope and renewal tests passed"
