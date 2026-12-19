@@ -1114,6 +1114,50 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    #if SIRI_PREVIEW && os(macOS) && arch(arm64) && compiler(>=6.4) && canImport(AppIntents, _version: 301.2.12.2)
+        @available(macOS 27.3, *)
+        func reviewSelection(pairSubtitles: Bool) -> Bool {
+            guard let parent = view.window, parent.isKeyWindow, parent.attachedSheet == nil,
+                pendingChange == nil, !isMediaWorkBusy
+            else { return false }
+            let assets = selectedAssets
+            guard !assets.isEmpty, assets.count <= ExternalSubtitleBatchMatcher.maximumInputCount
+            else { return false }
+            if pairSubtitles {
+                guard remuxButton.isEnabled, BatchRemuxCoordinator.canOffer(assets),
+                    assets.contains(where: {
+                        ["srt", "ass", "ssa"].contains($0.sourceURL.pathExtension.lowercased())
+                    })
+                else { return false }
+                prepareBatchRemux(assets)
+                return batchRemuxCoordinator != nil
+            }
+            let planner = MKVRemuxPlanner()
+            let copy = assets.filter { planner.canOffer(for: $0) }
+            let others = assets.filter { !planner.canOffer(for: $0) }
+            let alert = NSAlert()
+            alert.messageText =
+                "\(copy.count) of \(assets.count) selected files qualify for packet-copy MKV remux"
+            alert.informativeText =
+                "Based on the current inspection. Review tracks and metadata before queueing. Other files may support different lossless operations."
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 410, height: 260))
+            scroll.hasVerticalScroller = true
+            let text = NSTextView(frame: scroll.contentView.bounds)
+            text.isEditable = false
+            text.isVerticallyResizable = true
+            text.string = [("Packet-copy candidates", copy), ("Needs separate review", others)]
+                .filter { !$0.1.isEmpty }
+                .map { title, group in
+                    ([title] + group.map { "• " + $0.sourceURL.lastPathComponent }).joined(
+                        separator: "\n")
+                }.joined(separator: "\n\n")
+            scroll.documentView = text
+            alert.accessoryView = scroll
+            alert.beginSheetModal(for: parent) { _ in }
+            return true
+        }
+    #endif
+
     private func prepareBatchRemux(_ assets: [MediaAsset], retrying job: MediaQueueJob? = nil) {
         guard let parent = view.window else { return }
         clearPendingChange()

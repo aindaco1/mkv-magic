@@ -34,6 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model: model,
             outputDestinationPreferences: outputDestinationPreferences
         )
+        #if SIRI_PREVIEW && os(macOS) && arch(arm64) && compiler(>=6.4) && canImport(AppIntents, _version: 301.2.12.2)
+            if #available(macOS 27.3, *) { ShowQueueIntent.owner = content }
+        #endif
         NSApp.mainMenu = makeMainMenu(openTarget: content)
         let window = NSWindow(contentViewController: content)
         window.title = "MKV Magic"
