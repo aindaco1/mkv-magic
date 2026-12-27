@@ -9,7 +9,8 @@ restore_script="$repo_root/scripts/release/restore-ci-runtime.sh"
 # A notes-only PR may omit the media build. A push or manual run must
 # still reach the runtime job when the PR-only review job is skipped.
 grep -Fq "if: &native_checks \"!cancelled() && (github.event_name != 'pull_request' || needs.dependency-review.outputs.notes_only != 'true')\"" "$ci_workflow"
-grep -A2 '^  bundled-runtime:' "$ci_workflow" | grep -Fq 'if: *native_checks'
+runtime_job="$(grep -A2 '^  bundled-runtime:' "$ci_workflow")"
+grep -Fq 'if: *native_checks' <<< "$runtime_job"
 
 for required_fragment in \
     'actions: read' \
