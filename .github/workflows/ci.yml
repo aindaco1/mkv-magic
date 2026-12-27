@@ -58,6 +58,8 @@ jobs:
         run: ./scripts/ci/package-gate.sh
 
   coverage:
+    needs: dependency-review
+    if: &native_checks "!cancelled() && (github.event_name != 'pull_request' || needs.dependency-review.outputs.notes_only != 'true')"
     name: Swift coverage
     runs-on: macos-15
     timeout-minutes: 30
@@ -72,6 +74,8 @@ jobs:
         run: ./scripts/ci/coverage.sh
 
   sanitizers:
+    needs: dependency-review
+    if: *native_checks
     name: Address and thread sanitizers
     runs-on: macos-15
     timeout-minutes: 45
@@ -86,6 +90,8 @@ jobs:
         run: ./scripts/ci/sanitizers.sh
 
   bundled-runtime:
+    needs: dependency-review
+    if: *native_checks
     name: Bundled ARM64 and Intel media runtime
     runs-on: macos-15
     timeout-minutes: 120
@@ -177,6 +183,8 @@ jobs:
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
+    outputs:
+      notes_only: ${{ steps.scope.outputs.notes_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -185,10 +193,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
       - name: Verify shared desktop dependency contract
         run: node shared/dust-wave-platform/scripts/check-desktop-consumer.mjs
+      - name: Identify release notes and root documentation edits
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Both validation jobs still check notes, source policy and packaging.
+          # Missing history or a failed comparison keeps the entire matrix.
+          if [[ -n "$BASE" && "$BASE" == "$(git rev-parse HEAD^1)" ]] &&
+             git diff --quiet --no-renames --ignore-submodules=none "$BASE" HEAD -- . \
+               ':!README.md' ':!CHANGELOG.md' ':!docs/releases/*.md'; then
+            echo 'notes_only=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
         with:
           fail-on-severity: moderate
