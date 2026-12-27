@@ -185,4 +185,24 @@ final class AdvancedSubStationAlphaTests: XCTestCase {
             DecodedSubtitleText(text: text, encoding: .utf8)
         ).document
     }
+
+    func testKeepControlsDrawingAndAmbiguousCredits() throws {
+        let kept = [
+            #"Wait.\N0"#, #"Here\h1s my number."#, #"{\k20}HE11O"#, #"{\p1}m 0 0 l 0 0 HE11O{\p0}"#,
+            #"{Stay.} Downloaded from YTS.MX"#, #"{\i1}Downloaded from YTS.MX{\i0}\NSpeak."#,
+            #"A\\ of them"#, #"A\Nll"#,
+        ]
+        let values = kept + [#"{\an8}AII of us\Ny0u"#, #"Downloaded from\NYTS.LT"#]
+        let document = try parse(
+            "[Events]\nFormat: Start, End, Text\n"
+                + values.map {
+                    "Dialogue: 0:00:01.00,0:00:02.00,\($0)\n"
+                }.joined())
+        let result = AdvancedSubStationAlphaCleanupPolicy().preview(document)
+        XCTAssertEqual(result.cleaned.events.map(\.text), kept + [#"{\an8}All of us\Nyou"#])
+        XCTAssertThrowsError(
+            try parse(
+                "[Events]\nFormat: Start, End, Text, Style\nDialogue: 0:00:01.00,0:00:02.00,Hi, there,Main\n"
+            ))
+    }
 }

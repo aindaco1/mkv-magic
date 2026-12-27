@@ -69,6 +69,7 @@ public enum SubtitleTextDecodingError: Error, Equatable, Sendable {
     case emptyInput
     case unsupportedEncoding
     case containsNull
+    case ambiguousEncoding
 }
 
 extension SubtitleTextDecodingError: LocalizedError {
@@ -76,6 +77,8 @@ extension SubtitleTextDecodingError: LocalizedError {
         switch self {
         case .emptyInput: "The subtitle file is empty."
         case .unsupportedEncoding: "The subtitle text encoding is not supported."
+        case .ambiguousEncoding:
+            "The subtitle contains mixed encodings or invalid control characters."
         case .containsNull: "The decoded subtitle contains an unexpected null character."
         }
     }
@@ -93,15 +96,23 @@ public struct SubtitleTextDecoder: Sendable {
                 DecodedSubtitleText(text: $0, encoding: .utf8WithBOM)
             }
         } else if data.starts(with: [0xFF, 0xFE]) {
+            guard data.count.isMultiple(of: 2) else {
+                throw SubtitleTextDecodingError.unsupportedEncoding
+            }
             decoded = String(data: data.dropFirst(2), encoding: .utf16LittleEndian).map {
                 DecodedSubtitleText(text: $0, encoding: .utf16LittleEndian)
             }
         } else if data.starts(with: [0xFE, 0xFF]) {
+            guard data.count.isMultiple(of: 2) else {
+                throw SubtitleTextDecodingError.unsupportedEncoding
+            }
             decoded = String(data: data.dropFirst(2), encoding: .utf16BigEndian).map {
                 DecodedSubtitleText(text: $0, encoding: .utf16BigEndian)
             }
         } else if let text = String(data: data, encoding: .utf8) {
             decoded = DecodedSubtitleText(text: text, encoding: .utf8)
+        } else if Self.hasUTF8Fragment(data) {
+            throw SubtitleTextDecodingError.ambiguousEncoding
         } else if let text = String(data: data, encoding: .windowsCP1252) {
             decoded = DecodedSubtitleText(text: text, encoding: .windows1252)
         } else if let text = String(data: data, encoding: .isoLatin1) {
@@ -111,7 +122,26 @@ public struct SubtitleTextDecoder: Sendable {
         }
         guard let decoded else { throw SubtitleTextDecodingError.unsupportedEncoding }
         guard !decoded.text.contains("\0") else { throw SubtitleTextDecodingError.containsNull }
+        guard
+            !decoded.text.unicodeScalars.contains(where: {
+                ($0.value < 32 && ![9, 10, 13].contains($0.value)) || (127...159).contains($0.value)
+            })
+        else { throw SubtitleTextDecodingError.ambiguousEncoding }
         return decoded
+    }
+
+    // Called only after strict UTF-8 failed. A valid multibyte subsequence makes
+    // whole-file single-byte fallback ambiguous. Never guess at individual bytes.
+    private static func hasUTF8Fragment(_ data: Data) -> Bool {
+        for index in data.indices where (0xC2...0xF4).contains(data[index]) {
+            let count = data[index] < 0xE0 ? 2 : (data[index] < 0xF0 ? 3 : 4)
+            if data.endIndex - index >= count, (0x80...0xBF).contains(data[index + 1]),
+                String(data: data[index..<(index + count)], encoding: .utf8) != nil
+            {
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -188,7 +218,13 @@ public struct SubRipCodec: Sendable {
             let timing = try Self.parseTiming(lines[timingIndex], block: blockNumber)
             if timing.usedPeriod { diagnostics.insert(.normalizedTimestampSeparator) }
             let textStart = timingIndex + 1
-            guard textStart < lines.count else {
+            guard textStart < lines.count,
+                !lines[textStart...].contains(where: {
+                    $0.contains("-->")
+                        && Self.timingExpression.firstMatch(
+                            in: $0, range: NSRange($0.startIndex..., in: $0)) != nil
+                })
+            else {
                 throw SubRipParseError.malformedBlock(block: blockNumber)
             }
             cues.append(
@@ -349,6 +385,7 @@ public struct SubRipCodec: Sendable {
 public enum SubtitleCleanupReason: String, Codable, CaseIterable, Hashable, Sendable {
     case ytsAdvertisement
     case accidentalWhitespace
+    case canonicalComposition
     case ocrHighConfidence
     case spellingSuggestion
 }
@@ -387,6 +424,34 @@ public struct SubtitleCleanupPreview: Equatable, Sendable {
         self.changes = changes
     }
 
+    /// Audit by source ordinal, independent of the cleaned document and displayed numbers.
+    public func validates(_ output: SubRipDocument, restoringCueIDs restored: Set<Int>) -> Bool {
+        let accepted = Dictionary(
+            uniqueKeysWithValues: changes.filter { !restored.contains($0.id) }.map { ($0.id, $0) })
+        var remaining = output.cues.makeIterator()
+        for source in original.cues {
+            let edit = accepted[source.id]
+            if let edit, edit.after == nil {
+                guard edit.reasons == [.ytsAdvertisement],
+                    SubtitleDialogue.isAdvertisement(source.lines, format: .subRip)
+                else { return false }
+                continue
+            }
+            let expected = edit?.after?.lines ?? source.lines
+            guard let cue = remaining.next(), cue.id == source.id,
+                cue.originalSequenceNumber == source.originalSequenceNumber,
+                cue.start == source.start, cue.end == source.end,
+                cue.settings.map({ Data($0.utf8) }) == source.settings.map({ Data($0.utf8) }),
+                cue.lines.count == source.lines.count, expected.count == source.lines.count,
+                expected.indices.allSatisfy({
+                    SubtitleDialogue.matches(
+                        cue.lines[$0], expected: expected[$0], original: source.lines[$0])
+                })
+            else { return false }
+        }
+        return remaining.next() == nil
+    }
+
     public func document(restoringCueIDs restored: Set<Int>) -> SubRipDocument {
         let cleanedByID = Dictionary(uniqueKeysWithValues: cleaned.cues.map { ($0.id, $0) })
         return SubRipDocument(
@@ -401,16 +466,18 @@ public struct SubtitleCleanupPreview: Equatable, Sendable {
 public struct SubtitleCleanupPolicy: Sendable {
     private let appliesEnglishOCRRules: Bool
 
-    public init(appliesEnglishOCRRules: Bool = true) {
+    private let format: SubtitleDialogue.Format
+
+    public init(appliesEnglishOCRRules: Bool = true, webVTT: Bool = false) {
+        format = webVTT ? .webVTT : .subRip
         self.appliesEnglishOCRRules = appliesEnglishOCRRules
     }
 
     public func preview(_ document: SubRipDocument) -> SubtitleCleanupPreview {
         var cleaned = [SubRipCue]()
         var changes = [SubtitleCleanupChange]()
-        let ocrPolicy = EnglishOCRCorrectionPolicy()
         for cue in document.cues {
-            if Self.isKnownAdvertisement(cue.lines) {
+            if SubtitleDialogue.isAdvertisement(cue.lines, format: format) {
                 changes.append(
                     SubtitleCleanupChange(
                         id: cue.id,
@@ -421,27 +488,8 @@ public struct SubtitleCleanupPolicy: Sendable {
                 )
                 continue
             }
-            var reasons = Set<SubtitleCleanupReason>()
-            var normalizedLines = cue.lines.map {
-                $0.trimmingCharacters(in: .whitespaces)
-            }
-            if normalizedLines != cue.lines {
-                reasons.insert(.accidentalWhitespace)
-            }
-            if appliesEnglishOCRRules {
-                let reviews = normalizedLines.map(ocrPolicy.review)
-                let automaticallyCorrected = reviews.map(\.automaticallyCorrectedText)
-                if automaticallyCorrected != normalizedLines {
-                    normalizedLines = automaticallyCorrected
-                    reasons.insert(.ocrHighConfidence)
-                } else if reasons.isEmpty {
-                    let suggested = reviews.map(\.fullySuggestedText)
-                    if suggested != normalizedLines {
-                        normalizedLines = suggested
-                        reasons.insert(.spellingSuggestion)
-                    }
-                }
-            }
+            let (normalizedLines, reasons) = SubtitleDialogue.clean(
+                cue.lines, format: format, english: appliesEnglishOCRRules)
             let normalizedCue = SubRipCue(
                 id: cue.id,
                 originalSequenceNumber: cue.originalSequenceNumber,
@@ -467,17 +515,6 @@ public struct SubtitleCleanupPolicy: Sendable {
             cleaned: SubRipDocument(cues: cleaned),
             changes: changes
         )
-    }
-
-    private static func isKnownAdvertisement(_ lines: [String]) -> Bool {
-        let text = lines.joined(separator: " ")
-            .lowercased()
-            .split(whereSeparator: \Character.isWhitespace)
-            .joined(separator: " ")
-        let hasKnownDomain = ["yts.mx", "yts.lt", "yts.bz"].contains { text.contains($0) }
-        guard hasKnownDomain else { return false }
-        return text.contains("official yify movies site")
-            || text.contains("downloaded from")
     }
 }
 

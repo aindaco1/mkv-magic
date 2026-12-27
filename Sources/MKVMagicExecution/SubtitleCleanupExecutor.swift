@@ -114,6 +114,9 @@ public struct SubtitleCleanupExecutor: Sendable {
         }
         try validateCurrent(filePreview)
         let desired = filePreview.cleanup.document(restoringCueIDs: restoringCueIDs)
+        guard filePreview.cleanup.validates(desired, restoringCueIDs: restoringCueIDs) else {
+            throw SubtitleCleanupExecutionError.verificationFailed
+        }
         guard !desired.cues.isEmpty else {
             throw SubtitleCleanupExecutionError.noCuesRemaining
         }

@@ -119,6 +119,9 @@ public struct AdvancedSubtitleCleanupExecutor: Sendable {
         }
         try validateCurrent(filePreview)
         let desired = filePreview.cleanup.document(restoringEventIDs: restoringEventIDs)
+        guard filePreview.cleanup.validates(desired, restoringEventIDs: restoringEventIDs) else {
+            throw AdvancedSubtitleCleanupExecutionError.verificationFailed
+        }
         guard !desired.events.isEmpty else {
             throw AdvancedSubtitleCleanupExecutionError.noEventsRemaining
         }

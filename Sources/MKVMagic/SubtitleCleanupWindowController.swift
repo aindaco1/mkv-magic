@@ -501,6 +501,7 @@ enum SubtitleCleanupPresentation {
         if change.reasons.contains(.spellingSuggestion) {
             return "Review possible English OCR spelling correction"
         }
+        if change.reasons.contains(.canonicalComposition) { return "Compose existing accent marks" }
         if change.reasons.contains(.ocrHighConfidence) {
             return "Fix high-confidence English OCR error"
         }
@@ -518,6 +519,7 @@ enum SubtitleCleanupPresentation {
         if change.reasons.contains(.spellingSuggestion) {
             return "Review possible English OCR spelling correction"
         }
+        if change.reasons.contains(.canonicalComposition) { return "Compose existing accent marks" }
         if change.reasons.contains(.ocrHighConfidence) {
             return "Fix high-confidence English OCR error"
         }

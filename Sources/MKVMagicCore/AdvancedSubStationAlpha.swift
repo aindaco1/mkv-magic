@@ -7,6 +7,7 @@ public struct AdvancedSubStationAlphaEvent: Equatable, Identifiable, Sendable {
     public let style: String?
     public let text: String
 
+    public let hasSpeaker: Bool
     fileprivate let prefix: String
     fileprivate let fields: [String]
     fileprivate let startFieldIndex: Int
@@ -19,6 +20,7 @@ public struct AdvancedSubStationAlphaEvent: Equatable, Identifiable, Sendable {
         end: SubRipTimestamp,
         style: String?,
         text: String,
+        hasSpeaker: Bool,
         prefix: String,
         fields: [String],
         startFieldIndex: Int,
@@ -30,6 +32,7 @@ public struct AdvancedSubStationAlphaEvent: Equatable, Identifiable, Sendable {
         self.end = end
         self.style = style
         self.text = text
+        self.hasSpeaker = hasSpeaker
         self.prefix = prefix
         self.fields = fields
         self.startFieldIndex = startFieldIndex
@@ -56,6 +59,7 @@ public struct AdvancedSubStationAlphaEvent: Equatable, Identifiable, Sendable {
             end: end,
             style: style,
             text: text,
+            hasSpeaker: hasSpeaker,
             prefix: prefix,
             fields: fields,
             startFieldIndex: startFieldIndex,
@@ -204,6 +208,9 @@ public struct AdvancedSubStationAlphaCodec: Sendable {
             else {
                 throw AdvancedSubStationAlphaParseError.malformedDialogue(line: lineNumber)
             }
+            if textIndex != eventColumns.count - 1, fields.last?.contains(",") == true {
+                throw AdvancedSubStationAlphaParseError.malformedDialogue(line: lineNumber)
+            }
             let start = try Self.timestamp(fields[startIndex], line: lineNumber)
             let end = try Self.timestamp(fields[endIndex], line: lineNumber)
             guard end >= start else {
@@ -221,6 +228,10 @@ public struct AdvancedSubStationAlphaCodec: Sendable {
                         end: end,
                         style: style?.isEmpty == false ? style : nil,
                         text: fields[textIndex],
+                        hasSpeaker: eventColumns.enumerated().contains { index, column in
+                            (column == "name" || column == "actor")
+                                && !fields[index].trimmingCharacters(in: .whitespaces).isEmpty
+                        },
                         prefix: prefix,
                         fields: fields,
                         startFieldIndex: startIndex,
@@ -357,6 +368,39 @@ public struct AdvancedSubStationAlphaCleanupPreview: Equatable, Sendable {
         self.changes = changes
     }
 
+    /// Rebuild the expected event from the original fields and the approved Text alone.
+    public func validates(
+        _ output: AdvancedSubStationAlphaDocument, restoringEventIDs restored: Set<Int>
+    ) -> Bool {
+        let accepted = Dictionary(
+            uniqueKeysWithValues: changes.filter { !restored.contains($0.id) }.map { ($0.id, $0) })
+        var remaining = output.lines.makeIterator()
+        for line in original.lines {
+            switch line {
+            case .raw(let source):
+                guard case .raw(let actual) = remaining.next(),
+                    actual.utf8.elementsEqual(source.utf8)
+                else { return false }
+            case .dialogue(let source):
+                let edit = accepted[source.id]
+                if let edit, edit.after == nil {
+                    guard edit.reasons == [.ytsAdvertisement], !source.hasSpeaker,
+                        SubtitleDialogue.isAdvertisement([source.text], format: .advanced)
+                    else { return false }
+                    continue
+                }
+                let expected = edit?.after?.text ?? source.text
+                guard case .dialogue(let actual) = remaining.next(), actual.id == source.id,
+                    SubtitleDialogue.matches(
+                        actual.text, expected: expected, original: source.text),
+                    actual.serialized.utf8.elementsEqual(
+                        source.replacingText(expected).serialized.utf8)
+                else { return false }
+            }
+        }
+        return remaining.next() == nil
+    }
+
     public func document(restoringEventIDs restored: Set<Int>) -> AdvancedSubStationAlphaDocument {
         let cleanedByID = Dictionary(uniqueKeysWithValues: cleaned.events.map { ($0.id, $0) })
         return AdvancedSubStationAlphaDocument(
@@ -381,13 +425,14 @@ public struct AdvancedSubStationAlphaCleanupPolicy: Sendable {
     ) -> AdvancedSubStationAlphaCleanupPreview {
         var cleanedLines = [AdvancedSubStationAlphaLine]()
         var changes = [AdvancedSubStationAlphaCleanupChange]()
-        let ocrPolicy = EnglishOCRCorrectionPolicy()
         for line in document.lines {
             guard case .dialogue(let event) = line else {
                 cleanedLines.append(line)
                 continue
             }
-            if Self.isKnownAdvertisement(event.text) {
+            if !event.hasSpeaker
+                && SubtitleDialogue.isAdvertisement([event.text], format: .advanced)
+            {
                 changes.append(
                     AdvancedSubStationAlphaCleanupChange(
                         id: event.id,
@@ -398,23 +443,9 @@ public struct AdvancedSubStationAlphaCleanupPolicy: Sendable {
                 )
                 continue
             }
-            var reasons = Set<SubtitleCleanupReason>()
-            var normalizedText = event.text.trimmingCharacters(in: .whitespaces)
-            if normalizedText != event.text {
-                reasons.insert(.accidentalWhitespace)
-            }
-            if appliesEnglishOCRRules {
-                let review = ocrPolicy.review(normalizedText)
-                let automaticallyCorrected = review.automaticallyCorrectedText
-                if automaticallyCorrected != normalizedText {
-                    normalizedText = automaticallyCorrected
-                    reasons.insert(.ocrHighConfidence)
-                } else if reasons.isEmpty, review.fullySuggestedText != normalizedText {
-                    normalizedText = review.fullySuggestedText
-                    reasons.insert(.spellingSuggestion)
-                }
-            }
-            let normalizedEvent = event.replacingText(normalizedText)
+            let (parts, reasons) = SubtitleDialogue.clean(
+                [event.text], format: .advanced, english: appliesEnglishOCRRules)
+            let normalizedEvent = event.replacingText(parts[0])
             cleanedLines.append(.dialogue(normalizedEvent))
             if !reasons.isEmpty {
                 changes.append(
@@ -433,27 +464,4 @@ public struct AdvancedSubStationAlphaCleanupPolicy: Sendable {
             changes: changes
         )
     }
-
-    private static func isKnownAdvertisement(_ rawText: String) -> Bool {
-        let range = NSRange(rawText.startIndex..<rawText.endIndex, in: rawText)
-        let withoutOverrides = overrideExpression.stringByReplacingMatches(
-            in: rawText,
-            range: range,
-            withTemplate: ""
-        )
-        let text =
-            withoutOverrides
-            .replacingOccurrences(of: #"\N"#, with: " ")
-            .replacingOccurrences(of: #"\n"#, with: " ")
-            .replacingOccurrences(of: #"\h"#, with: " ")
-            .lowercased()
-            .split(whereSeparator: \Character.isWhitespace)
-            .joined(separator: " ")
-        let hasKnownDomain = ["yts.mx", "yts.lt", "yts.bz"].contains { text.contains($0) }
-        guard hasKnownDomain else { return false }
-        return text.contains("official yify movies site")
-            || text.contains("downloaded from")
-    }
-
-    private static let overrideExpression = try! NSRegularExpression(pattern: #"\{[^}]*\}"#)
 }

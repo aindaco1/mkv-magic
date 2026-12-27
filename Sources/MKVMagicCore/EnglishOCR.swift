@@ -59,14 +59,23 @@ public struct EnglishOCRTextReview: Equatable, Sendable {
     }
 }
 
-/// A deliberately bounded English OCR policy. Glyph-based corrections are automatic only when
-/// they resolve to one word in the embedded common-word lexicon. Letter-only confusions remain
-/// explicit review suggestions. No network, model, or system spell-check service is used.
+/// Match only bounded, original spans. Ambiguous letter-only corrections are review-only
+/// unless a literal phrase supplies the missing context.
 public struct EnglishOCRCorrectionPolicy: Sendable {
     public init() {}
 
     public func review(_ text: String) -> EnglishOCRTextReview {
+        review(text, composeAccents: true, allowBackslashes: true, english: true)
+    }
+
+    func review(_ text: String, composeAccents: Bool, allowBackslashes: Bool, english: Bool)
+        -> EnglishOCRTextReview
+    {
         let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard fullRange.length <= 131_072, !text.contains(where: { "♪♫♬".contains($0) }) else {
+            return EnglishOCRTextReview(originalText: text, corrections: [])
+        }
+        let phrase = english ? Self.phraseCorrection(text, allowBackslashes: allowBackslashes) : nil
         let protected = Self.protectedExpression.matches(in: text, range: fullRange).map(\.range)
         let tokens = Self.tokenExpression.matches(in: text, range: fullRange)
         var corrections = [EnglishOCRCorrection]()
@@ -85,7 +94,15 @@ public struct EnglishOCRCorrectionPolicy: Sendable {
             }
             guard let swiftRange = Range(range, in: text) else { continue }
             let original = String(text[swiftRange])
-            guard let candidate = Self.correction(for: original), candidate.after != original else {
+            let candidate: (after: String, confidence: EnglishOCRCorrectionConfidence)?
+            if let phrase, phrase.range == range {
+                candidate = (phrase.after, .high)
+            } else if composeAccents, let composed = Self.composedLatin(original) {
+                candidate = (composed, .high)
+            } else {
+                candidate = english ? Self.correction(for: original) : nil
+            }
+            guard let candidate, !candidate.after.utf8.elementsEqual(original.utf8) else {
                 continue
             }
             corrections.append(
@@ -101,6 +118,92 @@ public struct EnglishOCRCorrectionPolicy: Sendable {
         return EnglishOCRTextReview(originalText: text, corrections: corrections)
     }
 
+    private static let literal = try! NSRegularExpression(
+        pattern:
+            #"(?i)[♪♫♬]|\b(?:code|pin|password|serial|plate|model|username|type|spell|read|filename|license|call sign|unit|room|gate|flight|route|version|access key)\b"#
+    )
+
+    static func isLiteral(_ text: String) -> Bool {
+        literal.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    // The prefix consumes only line-start styling and speaker dashes. An inline style
+    // boundary must never turn a fragment in the middle of a sentence into a new line.
+    private static let opening = try! NSRegularExpression(
+        pattern:
+            #"^ *(?:[-–—] +)?(?:<(?:i|b|u)>|\{\\(?:an[1-9]|[ibu]1)\})?(AII|A\|\||A\\\\|WeII|CouId|WouId|(?:I|We)['’]II|(?:We|we) are a\|\|)"#
+    )
+
+    private static func phraseCorrection(_ text: String, allowBackslashes: Bool) -> (
+        range: NSRange, after: String
+    )? {
+        guard
+            let match = opening.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+            let range = Range(match.range(at: 1), in: text)
+        else { return nil }
+        let word = String(text[range])
+        let tail = text[range.upperBound...]
+        func follows(_ phrases: [String]) -> Bool {
+            phrases.contains { phrase in
+                guard tail.hasPrefix(phrase) else { return false }
+                let next = tail.dropFirst(phrase.count)
+                return next.isEmpty || next.hasPrefix("</")
+                    || next.first.map { " ,.!?…".contains($0) } == true
+            }
+        }
+        let replacement: String
+        switch word {
+        case "AII", "A||", #"A\\"#:
+            if word.contains("\\")
+                && (!allowBackslashes || text.contains("<") || text.contains("{"))
+            {
+                return nil
+            }
+            let continuations = [
+                " of us", " of you", " of them", " right, I will", " right, we can",
+            ]
+            if follows(continuations) {
+                replacement = "All"
+            } else if follows(continuations.map { $0.uppercased() }) {
+                replacement = "ALL"
+            } else {
+                return nil
+            }
+        case "We are a||", "we are a||":
+            guard follows([" here"]) else { return nil }
+            return (NSRange(location: NSMaxRange(match.range(at: 1)) - 3, length: 3), "all")
+        case "CouId", "WouId":
+            guard follows([" you help", " you like", " you please", " you mind"]) else {
+                return nil
+            }
+            replacement = word == "CouId" ? "Could" : "Would"
+        case "WeII":
+            guard follows([", I think"]) else { return nil }
+            replacement = "Well"
+        default:
+            guard
+                follows([
+                    " be", " see", " go", " get", " do", " take", " have", " come", " try", " help",
+                ])
+            else { return nil }
+            replacement = String(word.dropLast(2)) + "ll"
+        }
+        return (match.range(at: 1), replacement)
+    }
+
+    private static func composedLatin(_ text: String) -> String? {
+        guard !text.utf8.allSatisfy({ $0 < 128 }),
+            text.unicodeScalars.contains(where: { (0x300...0x36F).contains($0.value) }),
+            text.wholeMatch(of: /(?:\p{Latin}[\u{0300}-\u{036F}]*|['’])+/) != nil
+        else { return nil }
+        let result = text.precomposedStringWithCanonicalMapping
+        guard
+            result.decomposedStringWithCanonicalMapping.utf8.elementsEqual(
+                text.decomposedStringWithCanonicalMapping.utf8)
+        else { return nil }
+        return result
+    }
+
     private static func correction(
         for original: String
     ) -> (after: String, confidence: EnglishOCRCorrectionConfidence)? {
@@ -114,7 +217,9 @@ public struct EnglishOCRCorrectionPolicy: Sendable {
             return (preservingCase(replacement, from: original), .reviewRequired)
         }
         guard canonical.contains(where: { $0.isNumber || $0 == "|" }),
-            canonical.contains(where: \.isLetter)
+            canonical.filter(\.isLetter).count >= 2,
+            canonical.first?.isLetter == true, canonical.last?.isLetter == true,
+            !canonical.contains("||")
         else { return nil }
         let matches = glyphCandidates(for: canonical).filter(commonWords.contains)
         guard matches.count == 1, let replacement = matches.first else { return nil }
@@ -127,7 +232,8 @@ public struct EnglishOCRCorrectionPolicy: Sendable {
             let replacements = glyphAlternatives[character] ?? [String(character)]
             var next = Set<String>()
             for prefix in candidates {
-                for replacement in replacements where next.count < 64 {
+                for replacement in replacements {
+                    guard next.count < 64 else { return [] }
                     next.insert(prefix + replacement)
                 }
             }
@@ -222,12 +328,18 @@ public struct EnglishOCRCorrectionPolicy: Sendable {
     )
 
     private static let protectedExpression = try! NSRegularExpression(
-        pattern:
-            #"\{[^}]*\}|<[^>]*>|(?i:\b(?:https?://|www\.)\S+|\b[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}\b)"#
+        pattern: [
+            literal.pattern + #"[^.,!?\n]*"#,
+            #"\{[^}]*\}|<[^>]*>|\[[^\]]*\]|&(?:#\w+|\w+);"#,
+            #""[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)"#,
+            #"(?i:\b(?:https?://|www\.)\S+|\b[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}\b)"#,
+            #"(?:^|\s)(?:[A-Za-z]:[\\/]|[\\/@#$£€])\S+"#,
+            #"(?<![\p{L}\p{M}\p{N}|_])[\p{L}\p{M}\p{N}|_]+(?:(?:[./-][\p{L}\p{M}\p{N}|_]+)+|:)"#,
+        ].joined(separator: "|")
     )
     private static let tokenExpression = try! NSRegularExpression(
         pattern:
-            #"(?<![\p{L}\p{N}_])[\p{L}\p{N}|]+(?:['’][\p{L}\p{N}|]+)*(?![\p{L}\p{N}_])"#
+            #"(?<![\p{L}\p{M}\p{N}_])(?:A\\\\|[\p{L}\p{N}\p{M}|]+(?:['’][\p{L}\p{N}\p{M}|]+)*)(?![\p{L}\p{M}\p{N}_])"#
     )
 }
 
